@@ -59,7 +59,7 @@ export async function verifyLicense(token: string, publicJwk: JsonWebKey): Promi
 /** What the free version allows. The demo world doesn't count towards any of these. */
 export const FREE = { worlds: 1, places: 30, maps: 5 } as const;
 
-export type LimitReason = "worlds" | "places" | "maps" | "backup";
+export type LimitReason = "worlds" | "places" | "maps" | "walls" | "backup";
 
 /** How many more of `kind` the free version allows, given how many exist. */
 export const freeLeft = (kind: "worlds" | "places" | "maps", count: number): number => Math.max(0, FREE[kind] - count);

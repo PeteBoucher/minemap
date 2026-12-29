@@ -1,6 +1,7 @@
-import { mapCorner, mapSize } from "../core/geo";
+import { mapCorner } from "../core/geo";
+import { type Crop, HUD_Y } from "../core/terrain";
 import { type Corners, perspective } from "./frame";
-import type { RGBAImage } from "./image";
+import { FRAME_H, FRAME_W, type RGBAImage } from "./image";
 import type { Position } from "./ocr";
 
 /** Maps hung edge to edge in item frames on a wall, as found in a full-size screenshot. */
@@ -386,11 +387,20 @@ export function placeWall(img: RGBAImage, wall: Wall, pos: Position): WallPlacem
     }
   }
   if (!best || best.d > FRAME_REACH) return null;
-  const size = mapSize(best.scale);
+  return anchorWall(wall, anchor, best, best.scale);
+}
+
+/**
+ * Place every map on `wall` from a spot on one of them: the map at `cell` is the one at zoom level
+ * `scale` that covers `spot`, and the rest follow on the grid, north up. For a wall placeWall can't
+ * place, where the user picks the map and types a spot on it.
+ */
+export function anchorWall(wall: Wall, cell: { col: number; row: number }, spot: { x: number; z: number }, scale: number): WallPlacement {
+  const { x, z, size } = mapCorner(spot.x, spot.z, scale);
   return {
-    scale: best.scale,
-    anchor: { col: anchor.col, row: anchor.row },
-    maps: wall.maps.map(({ col, row }) => ({ col, row, x: best!.x + (col - anchor!.col) * size, z: best!.z + (row - anchor!.row) * size, size })),
+    scale,
+    anchor: { col: cell.col, row: cell.row },
+    maps: wall.maps.map(({ col, row }) => ({ col, row, x: x + (col - cell.col) * size, z: z + (row - cell.row) * size, size })),
   };
 }
 
@@ -398,22 +408,29 @@ export function placeWall(img: RGBAImage, wall: Wall, pos: Position): WallPlacem
 const WALL_MAP_PX = 4;
 
 /**
- * Each map on `wall` straightened into its own square image, in the order of `wall.maps`: the colour
- * at the centre of each of its 128×128 map pixels, drawn as a WALL_MAP_PX square, so it's as crisp
- * as the map and the wall's perspective is gone.
+ * Where a wall map sits in the frame it's stored in: centred across, and clear of the hotbar, where
+ * terrain isn't read (HUD_Y). Maps are stored as 1280×720 frames with a crop, however they were
+ * found, so the map view and terrain reading treat every map alike.
+ */
+export const WALL_CROP: Crop = { x: (FRAME_W - MAP_PX * WALL_MAP_PX) / 2, y: (HUD_Y - MAP_PX * WALL_MAP_PX) / 2, size: MAP_PX * WALL_MAP_PX };
+
+/**
+ * Each map on `wall` straightened into a frame of its own, in the order of `wall.maps`: the colour at
+ * the centre of each of its 128×128 map pixels, drawn as a WALL_MAP_PX square at WALL_CROP, so it's as
+ * crisp as the map and the wall's perspective is gone. The rest of the frame is clear.
  */
 export function wallImages(img: RGBAImage, wall: Wall): RGBAImage[] {
-  const at = perspective(wall.corners), S = MAP_PX * WALL_MAP_PX;
+  const at = perspective(wall.corners), { x: X0, y: Y0 } = WALL_CROP;
   return wall.maps.map(({ col, row }) => {
-    const data = new Uint8ClampedArray(S * S * 4);
+    const data = new Uint8ClampedArray(FRAME_W * FRAME_H * 4);
     for (let j = 0; j < MAP_PX; j++) for (let i = 0; i < MAP_PX; i++) {
       const [x, y] = at((col + (i + 0.5) / MAP_PX) / wall.cols, (row + (j + 0.5) / MAP_PX) / wall.rows);
       const o = (Math.min(img.height - 1, Math.max(0, Math.floor(y))) * img.width + Math.min(img.width - 1, Math.max(0, Math.floor(x)))) * 4;
       for (let dy = 0; dy < WALL_MAP_PX; dy++) for (let dx = 0; dx < WALL_MAP_PX; dx++) {
-        const q = ((j * WALL_MAP_PX + dy) * S + i * WALL_MAP_PX + dx) * 4;
+        const q = ((Y0 + j * WALL_MAP_PX + dy) * FRAME_W + X0 + i * WALL_MAP_PX + dx) * 4;
         data[q] = img.data[o]; data[q + 1] = img.data[o + 1]; data[q + 2] = img.data[o + 2]; data[q + 3] = 255;
       }
     }
-    return { width: S, height: S, data };
+    return { width: FRAME_W, height: FRAME_H, data };
   });
 }

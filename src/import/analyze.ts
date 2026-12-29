@@ -7,7 +7,7 @@ import { type RGBAImage, fitToFrame } from "./image";
 import { type Position, readPosition } from "./ocr";
 import { type Placement, placeFromPosition } from "./place";
 import { straighten } from "./straighten";
-import { type Wall, type WallPlacement, findWall, placeWall, wallImages } from "./wall";
+import { WALL_CROP, type Wall, type WallPlacement, findWall, placeWall, wallImages } from "./wall";
 
 export interface Analysis {
   /** The screenshot fitted into the 1280×720 frame: what gets stored, and what `crop` refers to. */
@@ -25,9 +25,9 @@ export interface Analysis {
   /**
    * A wall of maps in item frames, when that's what the screenshot shows (then `crop` and
    * `placement` are null): the wall, where its maps go (needs a position and the frame marker), and
-   * each map straightened into its own image, in the order of `wall.maps`.
+   * each map straightened into a frame of its own, in the order of `wall.maps`, at `crop` in it.
    */
-  wall: { wall: Wall; placement: WallPlacement | null; images: RGBAImage[] } | null;
+  wall: { wall: Wall; placement: WallPlacement | null; images: RGBAImage[]; crop: Crop } | null;
 }
 
 /** `img` is the screenshot as taken, any size: text is read at full size, the map found in the frame. */
@@ -40,7 +40,7 @@ export function analyzeScreenshot(img: RGBAImage, fallbackScale: number): Analys
   const wall = findWall(img);
   if (wall) {
     const placement = position ? placeWall(img, wall, position) : null;
-    return { frame: fitted, crop: null, position, edition, placement: null, straightened: false, wall: { wall, placement, images: wallImages(img, wall) } };
+    return { frame: fitted, crop: null, position, edition, placement: null, straightened: false, wall: { wall, placement, images: wallImages(img, wall), crop: WALL_CROP } };
   }
   const found = detectCrop(fitted, edition);
   // Looking down while walking tilts the held map (Java and Bedrock alike); one found exactly at a

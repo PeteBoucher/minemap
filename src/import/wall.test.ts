@@ -1,8 +1,10 @@
 import fs from "node:fs";
 import jpeg from "jpeg-js";
 import { describe, expect, it } from "vitest";
+import { HUD_Y } from "../core/terrain";
 import { analyzeScreenshot } from "./analyze";
-import { findWall, placeWall } from "./wall";
+import { FRAME_H, FRAME_W } from "./image";
+import { anchorWall, findWall, placeWall } from "./wall";
 
 const readWall = (file: string) =>
   jpeg.decode(fs.readFileSync(new URL(`./fixtures/java/walls/${file}`, import.meta.url)), { useTArray: true, maxMemoryUsageInMB: 1024 });
@@ -81,6 +83,32 @@ describe("placeWall", () => {
   });
 });
 
+describe("anchorWall", () => {
+  // a wall with no frame marker or no position: the user says which map a spot is on
+  const wall = { corners: [[0, 0], [256, 0], [256, 256], [0, 256]] as [number, number][], cols: 3, rows: 2, maps: full(3, 2).filter(({ col, row }) => !(col === 2 && row === 0)) };
+
+  it("places every map from a spot on the one the user picked", () => {
+    // (-100, 10) is on the level 0 map from (-192, -64); the picked map is in column 0, row 1
+    expect(anchorWall(wall, { col: 0, row: 1 }, { x: -100, z: 10 }, 0)).toEqual({
+      scale: 0,
+      anchor: { col: 0, row: 1 },
+      maps: [
+        { col: 0, row: 0, x: -192, z: -192, size: 128 },
+        { col: 1, row: 0, x: -64, z: -192, size: 128 },
+        { col: 0, row: 1, x: -192, z: -64, size: 128 },
+        { col: 1, row: 1, x: -64, z: -64, size: 128 },
+        { col: 2, row: 1, x: 64, z: -64, size: 128 },
+      ],
+    });
+  });
+
+  it("spaces the maps by their size at the zoom level", () => {
+    // (300, 300) is on the level 2 map from (-64, -64), 512 across; the picked map is the middle of the top row
+    const placed = anchorWall(wall, { col: 1, row: 0 }, { x: 300, z: 300 }, 2);
+    expect(placed.maps.map(({ x, z, size }) => [x, z, size])).toEqual([[-576, -64, 512], [-64, -64, 512], [-576, 448, 512], [-64, 448, 512], [448, 448, 512]]);
+  });
+});
+
 describe("analyzeScreenshot with a wall", () => {
   const readJava = (file: string) =>
     jpeg.decode(fs.readFileSync(new URL(`./fixtures/java/${file}`, import.meta.url)), { useTArray: true, maxMemoryUsageInMB: 1024 });
@@ -98,7 +126,7 @@ describe("analyzeScreenshot with a wall", () => {
     return pq / Math.sqrt(pp * qq);
   };
 
-  it("finds the wall, places it, and straightens each map into its own image", () => {
+  it("finds the wall, places it, and straightens each map into a frame of its own, as a held map is stored", () => {
     const a = analyzeScreenshot(readWall("2026-12-29_11.44.04.jpg"), 0);
     expect(a.crop).toBeNull();
     expect(a.placement).toBeNull();
@@ -107,13 +135,17 @@ describe("analyzeScreenshot with a wall", () => {
     expect({ cols: w.wall.cols, rows: w.wall.rows }).toEqual({ cols: 2, rows: 2 });
     expect(w.placement!.maps.map(({ x, z }) => [x, z])).toEqual([[-192, -64], [-64, -64], [-192, 64], [-64, 64]]);
     expect(w.images).toHaveLength(4);
-    w.images.forEach((img) => expect([img.width, img.height]).toEqual([512, 512]));
+    // stored and drawn like a held map: a 1280×720 frame with the map square in it, clear of the hotbar
+    w.images.forEach((img) => expect([img.width, img.height]).toEqual([FRAME_W, FRAME_H]));
+    expect(w.crop.size).toBe(512);
+    expect(w.crop.x + w.crop.size).toBeLessThanOrEqual(FRAME_W);
+    expect(w.crop.y + w.crop.size).toBeLessThanOrEqual(HUD_Y);
 
     // the reference held map is the wall's map (1, 0): the same ground, pixel for pixel. Held and on
     // the wall it's lit differently, so brightness is compared by correlation, not value.
     const held = analyzeScreenshot(readJava("2026-12-29_11.41.56.jpg"), 0);
     const ref = mapLuma(held.frame, held.crop!.x, held.crop!.y, held.crop!.size);
-    const onWall = (col: number, row: number) => mapLuma(w.images[w.wall.maps.findIndex((m) => m.col === col && m.row === row)], 0, 0, 512);
+    const onWall = (col: number, row: number) => mapLuma(w.images[w.wall.maps.findIndex((m) => m.col === col && m.row === row)], w.crop.x, w.crop.y, w.crop.size);
     expect(correlation(onWall(1, 0), ref)).toBeGreaterThan(0.8);
     expect(correlation(onWall(0, 0), ref)).toBeLessThan(0.3); // and isn't just any map
   });
