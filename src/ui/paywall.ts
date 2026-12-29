@@ -9,6 +9,7 @@ const WHY: Record<LimitReason, string> = {
   worlds: `The free version keeps ${FREE.worlds} world of your own (plus the demo).`,
   places: `The free version saves up to ${FREE.places} places per world.`,
   maps: `The free version lines up ${FREE.maps} map screenshots per world.`,
+  walls: "Adding a whole wall of maps from one screenshot is part of the full version.",
   backup: "Backing up and restoring worlds is part of the full version.",
 };
 
@@ -69,6 +70,7 @@ export async function requireUnlock(reason: LimitReason): Promise<boolean> {
       h("p", {}, WHY[reason]),
       h("ul", { className: "perks" },
         h("li", {}, "Unlimited worlds, places and map screenshots"),
+        h("li", {}, "Add a whole wall of maps from one screenshot"),
         h("li", {}, "Back up worlds and move them between devices"),
         h("li", {}, "One payment of $5, no subscription")),
       status,

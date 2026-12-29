@@ -122,6 +122,12 @@ async function addShots(files: File[]): Promise<void> {
       maps = [...maps, shot];
       urls.set(shot.imageId, URL.createObjectURL(image));
     },
+    unlockWalls: async () => {
+      if (isDemo()) return true;
+      const ok = await requireUnlock("walls");
+      void refreshUnlockItem();
+      return ok;
+    },
     addPlace: async ({ name, x, z }) => {
       const p: Place = { id: newId(), worldId: w.id, name, x, z, kind: "place" };
       if (w.id !== DEMO_ID) await savePlace(p);

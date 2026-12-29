@@ -101,6 +101,7 @@ describe("analyzeScreenshot", () => {
       edition: "bedrock",
       placement: { x: -64, z: -64, size: 2048, basis: "marker" },
       straightened: false,
+      wall: null,
     });
   });
 });

@@ -4,6 +4,8 @@ import type { Edition } from "../core/edition";
 import { mapCorner, mapSize } from "../core/geo";
 import type { Crop } from "../core/terrain";
 import { type Analysis, analyzeScreenshot, keepsOriginal } from "../import/analyze";
+import type { RGBAImage } from "../import/image";
+import { anchorWall } from "../import/wall";
 import { h } from "./dom";
 import { type HowTo, howToContent } from "./howto";
 
@@ -12,6 +14,8 @@ export interface ImportHost {
   lastScale(): number;
   setLastScale(scale: number): void;
   addMap(map: { x: number; z: number; size: number; crop: Crop }, image: Blob): Promise<void>;
+  /** True if a wall of maps can be added: walls are part of the full version (ADR 0006). */
+  unlockWalls(): Promise<boolean>;
   addPlace(place: { name: string; x: number; z: number }): Promise<void>;
   /** The world's edition, for instructions; set from a screenshot whose coordinates were read. */
   edition(): Edition;
@@ -61,9 +65,10 @@ export async function importScreenshots(files: File[], host: ImportHost): Promis
       if (a.edition) host.setEdition(a.edition);
       shot = await toShot(files[i], original, a);
     } catch (e) { error = (e as Error).message; }
-    const result = await step(dlg, { index: i, total: files.length, name: files[i].name, shot, analysis: a, error, host });
+    const input = { index: i, total: files.length, name: files[i].name, shot, analysis: a, error, host };
+    const result = a?.wall ? await wallStep(dlg, input, a.wall) : await step(dlg, input);
     if (result === "cancel") break;
-    if (result === "added") added++;
+    added += result;
   }
   dlg.close();
   return added;
@@ -71,7 +76,8 @@ export async function importScreenshots(files: File[], host: ImportHost): Promis
 
 interface StepInput { index: number; total: number; name: string; shot: Shot | null; analysis: Analysis | null; error: string; host: ImportHost }
 
-function step(dlg: HTMLDialogElement, s: StepInput): Promise<"added" | "skipped" | "cancel"> {
+/** One screenshot of a held map: resolves to the number of maps added (0 or 1), or "cancel". */
+function step(dlg: HTMLDialogElement, s: StepInput): Promise<number | "cancel"> {
   return new Promise((resolve) => {
     const { shot, analysis: a, host } = s;
     const crop = a?.crop ?? null, pos = a?.position ?? null, placement = a?.placement ?? null;
@@ -133,8 +139,8 @@ function step(dlg: HTMLDialogElement, s: StepInput): Promise<"added" | "skipped"
     [scaleSel, sx, sz, savePlace, placeName].forEach((el) => el.addEventListener("input", refresh));
     refresh();
 
-    const done = (r: "added" | "skipped" | "cancel") => { dlg.oncancel = null; resolve(r); };
-    skip.onclick = () => done(s.total > 1 ? "skipped" : "cancel");
+    const done = (r: number | "cancel") => { dlg.oncancel = null; resolve(r); };
+    skip.onclick = () => done(s.total > 1 ? 0 : "cancel");
     cancelAll.onclick = () => done("cancel");
     dlg.oncancel = (e) => { e.preventDefault(); done("cancel"); };
     add.onclick = async () => {
@@ -145,7 +151,143 @@ function step(dlg: HTMLDialogElement, s: StepInput): Promise<"added" | "skipped"
         await host.addMap({ ...c, crop }, shot.blob);
       }
       if (savePlace.checked && pos && placeName.value.trim()) await host.addPlace({ name: placeName.value.trim(), x: pos.x, z: pos.z });
-      done(c ? "added" : "skipped");
+      done(c ? 1 : 0);
+    };
+    if (!dlg.open) dlg.showModal();
+  });
+}
+
+/** A straightened map as a canvas, to draw and encode. */
+function toCanvas(img: RGBAImage): HTMLCanvasElement {
+  const c = document.createElement("canvas");
+  c.width = img.width;
+  c.height = img.height;
+  c.getContext("2d")!.putImageData(new ImageData(new Uint8ClampedArray(img.data), img.width, img.height), 0, 0);
+  return c;
+}
+
+const png = (c: HTMLCanvasElement) =>
+  new Promise<Blob>((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error("Couldn't encode image"))), "image/png"));
+
+/**
+ * One screenshot of a wall of maps in item frames. Placed from the frame marker when it was found;
+ * otherwise the user picks a map and types a spot on it. Resolves to the number of maps added, or "cancel".
+ */
+function wallStep(dlg: HTMLDialogElement, s: StepInput, found: NonNullable<Analysis["wall"]>): Promise<number | "cancel"> {
+  return new Promise((resolve) => {
+    const { analysis: a, host } = s;
+    const { wall, placement: auto, images, crop } = found;
+    const pos = a?.position ?? null, n = wall.maps.length;
+    const where = (m: { col: number; row: number }) => `Row ${m.row + 1}, column ${m.col + 1}`;
+
+    const title = h("h2", {}, s.total > 1 ? `SCREENSHOT ${s.index + 1} OF ${s.total}` : "ADD A WALL OF MAPS");
+    const status = h("p", { className: "status" });
+    const note = h("p", { className: "status", role: "status" });
+    const body = h("div", { className: "imp" });
+
+    // the wall, straightened; without the marker, the map the user picked is outlined
+    const tiles = images.map(toCanvas);
+    const cell = Math.floor(256 / Math.max(wall.cols, wall.rows));
+    const preview = h("canvas", { width: wall.cols * cell, height: wall.rows * cell, className: "thumb" });
+    preview.setAttribute("role", "img");
+    preview.setAttribute("aria-label", `A wall of ${n} maps, ${wall.cols} across and ${wall.rows} down`);
+    let anchor = auto?.anchor ?? wall.maps[0];
+    function draw(): void {
+      const ctx = preview.getContext("2d")!;
+      ctx.clearRect(0, 0, preview.width, preview.height);
+      wall.maps.forEach((m, i) => ctx.drawImage(tiles[i], crop.x, crop.y, crop.size, crop.size, m.col * cell + 1, m.row * cell + 1, cell - 2, cell - 2));
+      if (auto) return; // the user picks a map only when it wasn't placed for them
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = "#000";
+      ctx.strokeRect(anchor.col * cell + 1.5, anchor.row * cell + 1.5, cell - 3, cell - 3);
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = "#fff";
+      ctx.strokeRect(anchor.col * cell + 1.5, anchor.row * cell + 1.5, cell - 3, cell - 3);
+    }
+
+    // without the marker: which map, a spot on it, and the zoom level
+    const pick = h("select", { ariaLabel: "Map the spot is on" });
+    wall.maps.forEach((m, i) => pick.add(new Option(where(m), String(i))));
+    pick.value = String(wall.maps.indexOf(anchor));
+    const scaleSel = h("select", { ariaLabel: "Zoom level" });
+    for (let z = 0; z <= 4; z++) scaleSel.add(new Option(`Level ${z} · ${nf(mapSize(z))} blocks across`, String(z)));
+    scaleSel.value = String(host.lastScale());
+    const sx = h("input", { type: "number", placeholder: "X", ariaLabel: "X", value: pos ? String(pos.x) : "" });
+    const sz = h("input", { type: "number", placeholder: "Z", ariaLabel: "Z", value: pos ? String(pos.z) : "" });
+    const covers = h("p", { className: "covers" });
+
+    const savePlace = h("input", { type: "checkbox" });
+    const placeName = h("input", { placeholder: "Place name", ariaLabel: "Place name" });
+    const placeRow = h("label", { className: "check" }, savePlace, " Also save where I was standing as a place ", placeName);
+
+    const skip = h("button", { type: "button", className: "btn ghost", textContent: s.total > 1 ? "Skip" : "Cancel" });
+    const cancelAll = h("button", { type: "button", className: "btn ghost", textContent: "Stop importing", hidden: s.total < 2 || s.index === s.total - 1 });
+    const add = h("button", { type: "button", className: "btn", textContent: `Add ${n} maps` });
+
+    const placement = () => {
+      if (auto) return auto;
+      if (sx.value === "" || sz.value === "") return null;
+      return anchorWall(wall, anchor, { x: Math.round(+sx.value), z: Math.round(+sz.value) }, +scaleSel.value);
+    };
+    function refresh(): void {
+      const p = placement();
+      if (p) {
+        const xs = p.maps.map((m) => m.x), zs = p.maps.map((m) => m.z), size = p.maps[0].size;
+        covers.textContent = `The wall covers X ${nf(Math.min(...xs))} to ${nf(Math.max(...xs) + size)}, Z ${nf(Math.min(...zs))} to ${nf(Math.max(...zs) + size)}`;
+      } else covers.textContent = "";
+      add.disabled = !p;
+      draw();
+    }
+
+    const shape = `${wall.cols} × ${wall.rows}`;
+    if (auto && pos) status.textContent = `Found a ${shape} wall of ${n} maps, read your position (${nf(pos.x)}, ${nf(pos.z)}) and found the frame's marker, so every map is placed exactly, at zoom level ${auto.scale}.`;
+    else if (pos) status.textContent = `Found a ${shape} wall of ${n} maps and read your position (${nf(pos.x)}, ${nf(pos.z)}), but no frame's marker on the wall. Pick the map that shows where you're standing (click it), and check the zoom level.`;
+    else status.textContent = `Found a ${shape} wall of ${n} maps. Pick a map (click it), type a spot that's on it, and choose the zoom level. With F3 open when you take the screenshot, the wall is placed for you.`;
+
+    const fields = h("div", { className: "fields" });
+    if (!auto) {
+      fields.append(h("label", {}, "Map with the spot ", pick), h("label", {}, "Zoom level ", scaleSel), h("div", { className: "spot" }, "A spot on that map ", sx, sz));
+      preview.style.cursor = "pointer";
+      preview.onclick = (e) => {
+        const r = preview.getBoundingClientRect();
+        const col = Math.floor(((e.clientX - r.left) / r.width) * wall.cols), row = Math.floor(((e.clientY - r.top) / r.height) * wall.rows);
+        const i = wall.maps.findIndex((m) => m.col === col && m.row === row);
+        if (i < 0) return;
+        anchor = wall.maps[i];
+        pick.value = String(i);
+        refresh();
+      };
+      pick.addEventListener("input", () => { anchor = wall.maps[+pick.value]; refresh(); });
+    }
+    fields.append(covers);
+    if (pos) fields.append(placeRow);
+    body.append(preview, h("div", {}, status, fields, note));
+
+    dlg.replaceChildren(h("form", { method: "dialog" }, title, h("p", { className: "fname" }, s.name), body, h("menu", {}, cancelAll, skip, add)));
+    placeName.addEventListener("input", () => { if (placeName.value.trim()) savePlace.checked = true; });
+    [scaleSel, sx, sz].forEach((el) => el.addEventListener("input", refresh));
+    refresh();
+
+    const done = (r: number | "cancel") => { dlg.oncancel = null; resolve(r); };
+    skip.onclick = () => done(s.total > 1 ? 0 : "cancel");
+    cancelAll.onclick = () => done("cancel");
+    dlg.oncancel = (e) => { e.preventDefault(); done("cancel"); };
+    add.onclick = async () => {
+      const p = placement();
+      if (!p) return;
+      add.disabled = true;
+      if (!(await host.unlockWalls())) {
+        note.textContent = "Adding a wall of maps is part of the full version. You can skip this screenshot, or add its maps one at a time from screenshots of each map held in your hand.";
+        add.disabled = false;
+        return;
+      }
+      host.setLastScale(p.scale);
+      for (let i = 0; i < p.maps.length; i++) {
+        const { x, z, size } = p.maps[i];
+        await host.addMap({ x, z, size, crop }, await png(tiles[i]));
+      }
+      if (savePlace.checked && pos && placeName.value.trim()) await host.addPlace({ name: placeName.value.trim(), x: pos.x, z: pos.z });
+      done(p.maps.length);
     };
     if (!dlg.open) dlg.showModal();
   });

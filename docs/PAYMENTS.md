@@ -235,7 +235,7 @@ Things that look like bugs but aren't:
 
 ## Free version limits
 
-These are set in `src/core/license.ts` (`FREE`): 1 world of your own (the demo doesn't count), 30 places and 5 map screenshots per world. Backup export and import are paid.
+These are set in `src/core/license.ts` (`FREE`): 1 world of your own (the demo doesn't count), 30 places and 5 map screenshots per world. Backup export and import are paid, and so is adding a wall of maps from one screenshot (ADR 0006; the demo world isn't limited).
 
 ## Known trade-offs
 
