@@ -393,3 +393,27 @@ export function placeWall(img: RGBAImage, wall: Wall, pos: Position): WallPlacem
     maps: wall.maps.map(({ col, row }) => ({ col, row, x: best!.x + (col - anchor!.col) * size, z: best!.z + (row - anchor!.row) * size, size })),
   };
 }
+
+/** Image pixels to a map pixel in a wall map's own image: 512 across, as crisp as the map. */
+const WALL_MAP_PX = 4;
+
+/**
+ * Each map on `wall` straightened into its own square image, in the order of `wall.maps`: the colour
+ * at the centre of each of its 128×128 map pixels, drawn as a WALL_MAP_PX square, so it's as crisp
+ * as the map and the wall's perspective is gone.
+ */
+export function wallImages(img: RGBAImage, wall: Wall): RGBAImage[] {
+  const at = perspective(wall.corners), S = MAP_PX * WALL_MAP_PX;
+  return wall.maps.map(({ col, row }) => {
+    const data = new Uint8ClampedArray(S * S * 4);
+    for (let j = 0; j < MAP_PX; j++) for (let i = 0; i < MAP_PX; i++) {
+      const [x, y] = at((col + (i + 0.5) / MAP_PX) / wall.cols, (row + (j + 0.5) / MAP_PX) / wall.rows);
+      const o = (Math.min(img.height - 1, Math.max(0, Math.floor(y))) * img.width + Math.min(img.width - 1, Math.max(0, Math.floor(x)))) * 4;
+      for (let dy = 0; dy < WALL_MAP_PX; dy++) for (let dx = 0; dx < WALL_MAP_PX; dx++) {
+        const q = ((j * WALL_MAP_PX + dy) * S + i * WALL_MAP_PX + dx) * 4;
+        data[q] = img.data[o]; data[q + 1] = img.data[o + 1]; data[q + 2] = img.data[o + 2]; data[q + 3] = 255;
+      }
+    }
+    return { width: S, height: S, data };
+  });
+}

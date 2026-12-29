@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import jpeg from "jpeg-js";
 import { describe, expect, it } from "vitest";
+import { analyzeScreenshot } from "./analyze";
 import { findWall, placeWall } from "./wall";
 
 const readWall = (file: string) =>
@@ -77,5 +78,49 @@ describe("placeWall", () => {
   it("places nothing when the player is too far from the frame the marker shows", () => {
     const img = readWall("2026-12-29_11.44.04.jpg");
     expect(placeWall(img, findWall(img)!, { x: 7 + 1000, y: 82, z: -13 })).toBeNull();
+  });
+});
+
+describe("analyzeScreenshot with a wall", () => {
+  const readJava = (file: string) =>
+    jpeg.decode(fs.readFileSync(new URL(`./fixtures/java/${file}`, import.meta.url)), { useTArray: true, maxMemoryUsageInMB: 1024 });
+  /** Brightness at the centre of each of a map's 128×128 pixels, `size` image pixels across from (x0, y0). */
+  const mapLuma = (img: { width: number; data: Uint8Array | Uint8ClampedArray }, x0: number, y0: number, size: number) =>
+    Array.from({ length: 128 * 128 }, (_, k) => {
+      const x = Math.floor(x0 + ((k % 128) + 0.5) * (size / 128)), y = Math.floor(y0 + (Math.floor(k / 128) + 0.5) * (size / 128));
+      const o = (y * img.width + x) * 4;
+      return 0.299 * img.data[o] + 0.587 * img.data[o + 1] + 0.114 * img.data[o + 2];
+    });
+  const correlation = (p: number[], q: number[]) => {
+    const mp = p.reduce((a, b) => a + b) / p.length, mq = q.reduce((a, b) => a + b) / q.length;
+    let pq = 0, pp = 0, qq = 0;
+    p.forEach((v, i) => { pq += (v - mp) * (q[i] - mq); pp += (v - mp) ** 2; qq += (q[i] - mq) ** 2; });
+    return pq / Math.sqrt(pp * qq);
+  };
+
+  it("finds the wall, places it, and straightens each map into its own image", () => {
+    const a = analyzeScreenshot(readWall("2026-12-29_11.44.04.jpg"), 0);
+    expect(a.crop).toBeNull();
+    expect(a.placement).toBeNull();
+    expect(a.edition).toBe("java");
+    const w = a.wall!;
+    expect({ cols: w.wall.cols, rows: w.wall.rows }).toEqual({ cols: 2, rows: 2 });
+    expect(w.placement!.maps.map(({ x, z }) => [x, z])).toEqual([[-192, -64], [-64, -64], [-192, 64], [-64, 64]]);
+    expect(w.images).toHaveLength(4);
+    w.images.forEach((img) => expect([img.width, img.height]).toEqual([512, 512]));
+
+    // the reference held map is the wall's map (1, 0): the same ground, pixel for pixel. Held and on
+    // the wall it's lit differently, so brightness is compared by correlation, not value.
+    const held = analyzeScreenshot(readJava("2026-12-29_11.41.56.jpg"), 0);
+    const ref = mapLuma(held.frame, held.crop!.x, held.crop!.y, held.crop!.size);
+    const onWall = (col: number, row: number) => mapLuma(w.images[w.wall.maps.findIndex((m) => m.col === col && m.row === row)], 0, 0, 512);
+    expect(correlation(onWall(1, 0), ref)).toBeGreaterThan(0.8);
+    expect(correlation(onWall(0, 0), ref)).toBeLessThan(0.3); // and isn't just any map
+  });
+
+  it("leaves a held map to the held-map importer", () => {
+    const a = analyzeScreenshot(readJava("2026-12-29_11.41.56.jpg"), 0);
+    expect(a.wall).toBeNull();
+    expect(a.placement).toEqual({ x: -64, z: -64, size: 128, basis: "marker" });
   });
 });
