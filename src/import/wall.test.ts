@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import jpeg from "jpeg-js";
 import { describe, expect, it } from "vitest";
-import { findWall } from "./wall";
+import { findWall, placeWall } from "./wall";
 
 const readWall = (file: string) =>
   jpeg.decode(fs.readFileSync(new URL(`./fixtures/java/walls/${file}`, import.meta.url)), { useTArray: true, maxMemoryUsageInMB: 1024 });
@@ -48,5 +48,34 @@ describe("findWall", () => {
   it.each(others)("finds no wall in %s", (file) => {
     const img = jpeg.decode(fs.readFileSync(new URL(`./fixtures/${file}`, import.meta.url)), { useTArray: true, maxMemoryUsageInMB: 1024 });
     expect(findWall(img)).toBeNull();
+  });
+});
+
+// Where the walls' maps are. The held map in 2026-12-29_11.41.56 (fixtures/java) is one of them: it
+// shows the same ground, and the existing importer places it by its player marker at zoom level 0,
+// corner (−64, −64). The rest of each wall follows on the grid, north up. Positions are the F3
+// screen's "Block:" line in each screenshot.
+const PLACED = [
+  { file: "2026-12-29_11.44.04.jpg", position: { x: 7, y: 82, z: -13 }, reference: { col: 1, row: 0 } },
+  { file: "2026-12-29_11.43.08.jpg", position: { x: 7, y: 81, z: -13 }, reference: { col: 1, row: 0 } },
+  { file: "2026-12-29_11.46.07.jpg", position: { x: 7, y: 82, z: -12 }, reference: { col: 1, row: 0 } },
+  { file: "2026-12-29_12.01.05.jpg", position: { x: 6, y: 81, z: -11 }, reference: { col: 1, row: 1 } },
+];
+
+describe("placeWall", () => {
+  it.each(PLACED)("places every map in $file from the frame marker", ({ file, position, reference }) => {
+    const img = readWall(file), wall = findWall(img)!;
+    const placed = placeWall(img, wall, position);
+    expect(placed).not.toBeNull();
+    expect(placed!.scale).toBe(0);
+    expect(placed!.anchor).toEqual(reference);
+    expect(placed!.maps).toEqual(
+      wall.maps.map(({ col, row }) => ({ col, row, x: -64 + (col - reference.col) * 128, z: -64 + (row - reference.row) * 128, size: 128 })),
+    );
+  });
+
+  it("places nothing when the player is too far from the frame the marker shows", () => {
+    const img = readWall("2026-12-29_11.44.04.jpg");
+    expect(placeWall(img, findWall(img)!, { x: 7 + 1000, y: 82, z: -13 })).toBeNull();
   });
 });
